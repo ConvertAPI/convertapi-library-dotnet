@@ -39,19 +39,51 @@ namespace ConvertApiDotNet
     }
 
     /// <summary>
-    /// ConvertAPI servers to use as <see cref="ConvertApiOptions.BaseUri"/>.
-    /// See https://www.convertapi.com/docs/servers-location
+    /// ConvertAPI servers to use as <see cref="ConvertApiOptions.BaseUri"/>, named after their host names. Every server
+    /// but <see cref="Global"/> keeps requests in its region. The list and the locations are from
+    /// https://www.convertapi.com/docs/servers-location, where other regions can be requested.
     /// </summary>
     public static class ConvertApiServers
     {
         /// <summary>
-        /// The global server, the default. It routes each request to a location near the caller.
+        /// World wide, <c>v2.convertapi.com</c>: the default. Routes each request to the nearest data center.
         /// </summary>
         public static readonly Uri Global = new Uri("https://v2.convertapi.com");
 
         /// <summary>
-        /// The server in the European Union, for customers whose files must stay in the EU.
+        /// European Union, <c>eu-v2.convertapi.com</c>: Amsterdam (NL) and Frankfurt (DE). For customers whose files
+        /// must stay in the EU (GDPR).
         /// </summary>
         public static readonly Uri Eu = new Uri("https://eu-v2.convertapi.com");
+
+        /// <summary>
+        /// United Kingdom, <c>uk-v2.convertapi.com</c>: London.
+        /// </summary>
+        public static readonly Uri Uk = new Uri("https://uk-v2.convertapi.com");
+
+        /// <summary>
+        /// United States, <c>us-v2.convertapi.com</c>: Washington DC and San Jose.
+        /// </summary>
+        public static readonly Uri Us = new Uri("https://us-v2.convertapi.com");
+
+        /// <summary>
+        /// Canada, <c>ca-v2.convertapi.com</c>: Toronto.
+        /// </summary>
+        public static readonly Uri Ca = new Uri("https://ca-v2.convertapi.com");
+
+        /// <summary>
+        /// Southeast Asia, <c>as-v2.convertapi.com</c>: Singapore.
+        /// </summary>
+        public static readonly Uri As = new Uri("https://as-v2.convertapi.com");
+
+        /// <summary>
+        /// Japan, <c>jp-v2.convertapi.com</c>: Tokyo.
+        /// </summary>
+        public static readonly Uri Jp = new Uri("https://jp-v2.convertapi.com");
+
+        /// <summary>
+        /// Australia, <c>au-v2.convertapi.com</c>: Sydney.
+        /// </summary>
+        public static readonly Uri Au = new Uri("https://au-v2.convertapi.com");
     }
 }

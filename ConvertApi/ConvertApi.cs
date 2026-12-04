@@ -209,16 +209,12 @@ namespace ConvertApiDotNet
             // before.
             foreach (var fileParameter in validParameters.OfType<ConvertApiFileParam>())
             {
-                var uploadedTo = fileParameter.ServerBaseUri;
-                if (uploadedTo == null || (!HasOptions && fileParameter.Owner == null))
-                    continue;
-                if (Uri.Compare(uploadedTo, server, UriComponents.SchemeAndServer, UriFormat.SafeUnescaped,
-                        StringComparison.OrdinalIgnoreCase) != 0)
-                    throw new ArgumentException(
-                        $"The file parameter '{fileParameter.Name}' is on {uploadedTo.GetLeftPart(UriPartial.Authority)}, " +
-                        $"but this ConvertApi instance converts on {server.GetLeftPart(UriPartial.Authority)}. Create the " +
-                        "parameter with this instance, for example new ConvertApiFileParam(convertApi, path).",
-                        nameof(parameters));
+                CheckServer(fileParameter.Name, fileParameter.ServerBaseUri, fileParameter.Owner != null, server,
+                    "Create the parameter with this instance, for example new ConvertApiFileParam(convertApi, path).");
+                // Earlier results: each file was produced on the server that converted it.
+                foreach (var resultFile in fileParameter.ResultFiles)
+                    CheckServer(fileParameter.Name, resultFile?.ServerBaseUri, resultFile?.ServerIsInstanceSetting == true, server,
+                        "Convert the result with the instance that produced it, or download it and upload it with this instance.");
             }
 
             var dicList = new ParamDictionary();
@@ -307,10 +303,33 @@ namespace ConvertApiDotNet
             var apiResponse = JsonConvert.DeserializeObject<ConvertApiResponse>(result);
             if (apiResponse != null)
             {
+                // Remember where each result is, so converting it further on another server can be refused.
+                foreach (var file in apiResponse.Files ?? new ConvertApiFile[0])
+                {
+                    if (file == null) continue;
+                    file.ServerBaseUri = server;
+                    file.ServerIsInstanceSetting = HasOptions;
+                }
+
                 // Attach uploaded input files so DeleteFilesAsync(response) can remove them later
                 apiResponse.UploadedInputFiles = uploadedInputs;
             }
             return apiResponse;
+        }
+
+        // Throws when a file is on a server other than the one this conversion goes to. Skipped when the server is
+        // unknown, and when neither this instance nor the file's origin has its own settings, so code that uses only
+        // the static settings behaves as before.
+        private void CheckServer(string parameterName, Uri fileServer, bool fileServerIsInstanceSetting, Uri server, string advice)
+        {
+            if (fileServer == null || (!HasOptions && !fileServerIsInstanceSetting))
+                return;
+            if (Uri.Compare(fileServer, server, UriComponents.SchemeAndServer, UriFormat.SafeUnescaped,
+                    StringComparison.OrdinalIgnoreCase) != 0)
+                throw new ArgumentException(
+                    $"The file parameter '{parameterName}' is on {fileServer.GetLeftPart(UriPartial.Authority)}, but this " +
+                    $"ConvertApi instance converts on {server.GetLeftPart(UriPartial.Authority)}. {advice}",
+                    "parameters");
         }
 
         /// <summary>

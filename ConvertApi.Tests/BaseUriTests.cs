@@ -249,6 +249,65 @@ public class BaseUriTests
     }
 
     [Test]
+    public async Task AResultIsConvertedFurtherOnlyOnTheServerThatProducedIt()
+    {
+        var eu = new ConvertApi(new ConvertApiOptions { BaseUri = ConvertApiServers.Eu, ApiToken = "eu-token" });
+        var global = new ConvertApi(new ConvertApiOptions { BaseUri = ConvertApiServers.Global, ApiToken = "global-token" });
+        var euResult = await eu.ConvertAsync("docx", "pdf", new ConvertApiFileParam(eu, DocxPath));
+
+        var oneFile = await Assert.ThrowsAsync<ArgumentException>(() =>
+            global.ConvertAsync("docx", "pdf", new ConvertApiFileParam(euResult.Files[0])));
+        var wholeResponse = await Assert.ThrowsAsync<ArgumentException>(() =>
+            global.ConvertAsync("docx", "pdf", new ConvertApiFileParam(euResult)));
+        // Without settings of its own, the converting instance is still refused: the result came from the EU instance.
+        var staticInstance = await Assert.ThrowsAsync<ArgumentException>(() =>
+            new ConvertApi().ConvertAsync("docx", "pdf", new ConvertApiFileParam(euResult)));
+        await eu.ConvertAsync("docx", "pdf", new ConvertApiFileParam(euResult));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(oneFile!.Message, Does.Contain("is on https://eu-v2.convertapi.com"));
+            Assert.That(wholeResponse!.Message, Does.Contain("converts on https://v2.convertapi.com"));
+            Assert.That(staticInstance, Is.Not.Null);
+            Assert.That(_server.Requests, Is.EqualTo(new[]
+            {
+                "eu-v2.convertapi.com POST /upload eu-token",
+                "eu-v2.convertapi.com POST /convert/docx/to/pdf eu-token",
+                "eu-v2.convertapi.com POST /convert/docx/to/pdf eu-token",
+            }), "nothing may be sent to another server");
+        }
+    }
+
+    [Test]
+    public async Task WithOnlyStaticSettingsAResultIsConvertedFurtherAsBefore()
+    {
+        var first = await new ConvertApi().ConvertAsync("docx", "pdf", new ConvertApiFileParam(DocxPath));
+        ConvertApi.ApiBaseUri = "https://static.example.com";
+
+        await new ConvertApi().ConvertAsync("docx", "pdf", new ConvertApiFileParam(first));
+
+        Assert.That(_server.Requests.Last(), Is.EqualTo("static.example.com POST /convert/docx/to/pdf static-token"));
+    }
+
+    [Test]
+    public void TheServerListMatchesTheDocumentedHosts()
+    {
+        var hosts = new[]
+        {
+            ConvertApiServers.Global, ConvertApiServers.Eu, ConvertApiServers.Uk, ConvertApiServers.Us,
+            ConvertApiServers.Ca, ConvertApiServers.As, ConvertApiServers.Jp, ConvertApiServers.Au,
+        }.Select(u => u.GetLeftPart(UriPartial.Authority));
+
+        Assert.That(hosts, Is.EqualTo(new[]
+        {
+            "https://v2.convertapi.com", "https://eu-v2.convertapi.com", "https://uk-v2.convertapi.com",
+            "https://us-v2.convertapi.com", "https://ca-v2.convertapi.com", "https://as-v2.convertapi.com",
+            "https://jp-v2.convertapi.com", "https://au-v2.convertapi.com",
+        }));
+        Assert.That(ConvertApiServers.Global.GetLeftPart(UriPartial.Authority), Is.EqualTo(_savedBaseUri));
+    }
+
+    [Test]
     public void ABaseUriThatIsNotAnAbsoluteHttpUriIsRefused()
     {
         Assert.Throws<ArgumentException>(() => _ = new ConvertApi(new ConvertApiOptions { BaseUri = new Uri("/relative", UriKind.Relative) }));

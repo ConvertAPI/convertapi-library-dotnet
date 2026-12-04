@@ -85,8 +85,11 @@ namespace ConvertApiDotNet
         internal ConvertApi Owner { get; private set; }
 
         // The server the file is on: where the upload went, or for a FileId given with an instance, that instance's
-        // server. Null when unknown: a FileId given without an instance, or an earlier result file.
+        // server. Null when unknown (a FileId given without an instance) and for result files, which carry their own.
         internal Uri ServerBaseUri { get; private set; }
+
+        // The earlier results this parameter converts, each with the server that produced it; empty otherwise.
+        internal ConvertApiFile[] ResultFiles { get; private set; } = new ConvertApiFile[0];
 
         /// <summary>
         /// Convert remote file.
@@ -266,6 +269,7 @@ namespace ConvertApiDotNet
         /// </summary>
         public ConvertApiFileParam(string name, ConvertApiFile processedFile) : base(name, processedFile.Url)
         {
+            ResultFiles = new[] { processedFile };
         }
 
         /// <summary>
@@ -281,6 +285,7 @@ namespace ConvertApiDotNet
         public ConvertApiFileParam(string name, ConvertApiResponse response) : base(name)
         {
             Value = response.Files.Select(s => s.Url.ToString()).ToArray();
+            ResultFiles = response.Files.ToArray();
         }
 
         private static ConvertApi RequireInstance(ConvertApi convertApi)
@@ -288,9 +293,10 @@ namespace ConvertApiDotNet
             return convertApi ?? throw new ArgumentNullException(nameof(convertApi));
         }
 
-        // Records who uploads and where, and returns the instance to upload with: the given one, or for null the
-        // shared one that reads the static settings at each request, as uploads always did.
-        private ConvertApi StartUpload(ConvertApi convertApi)
+        // Records who uploads and where, and returns the instance to upload with (the given one, or for null the
+        // shared one that reads the static settings, as uploads always did) and the server, read once: the upload
+        // goes to exactly the server recorded here.
+        private (ConvertApi Uploader, Uri Server) StartUpload(ConvertApi convertApi)
         {
             Owner = convertApi;
             var uploader = convertApi ?? ConvertApi.Shared;
@@ -300,21 +306,30 @@ namespace ConvertApiDotNet
             }
             catch (Exception)
             {
-                // A missing or malformed static ApiBaseUri fails the upload itself, as before.
+                // A missing or malformed static ApiBaseUri fails the upload itself, as before: Upload reads it again
+                // and throws inside the returned task.
             }
-            return uploader;
+            return (uploader, ServerBaseUri);
         }
 
-        private static async Task<ConvertApiFile> Upload(ConvertApi convertApi, FileInfo file)
+        private static UriBuilder UploadUrl((ConvertApi Uploader, Uri Server) target)
+        {
+            var url = target.Server != null ? new UriBuilder(target.Server) : target.Uploader.NewUriBuilder();
+            url.Path = "/upload";
+            return url;
+        }
+
+        private static async Task<ConvertApiFile> Upload((ConvertApi Uploader, Uri Server) target, FileInfo file)
         {
             using (var fileStream = file.OpenRead())
             {
-                return await Upload(convertApi, fileStream, fileStream.Name);
+                return await Upload(target, fileStream, fileStream.Name);
             }
         }
 
-        private static async Task<ConvertApiFile> Upload(ConvertApi convertApi, Stream fileStream, string fileName)
+        private static async Task<ConvertApiFile> Upload((ConvertApi Uploader, Uri Server) target, Stream fileStream, string fileName)
         {
+            var convertApi = target.Uploader;
             HttpResponseMessage responseMessage;
             using (var content = new StreamContent(fileStream))
             {
@@ -326,8 +341,7 @@ namespace ConvertApiDotNet
                     FileNameStar = Path.GetFileName(fileName)
                 };
 
-                var url = convertApi.NewUriBuilder();
-                url.Path = "/upload";
+                var url = UploadUrl(target);
 
                 responseMessage = await convertApi.Client.PostAsync(url.Uri, ConvertApiConstants.UploadTimeout, content, token);
             }
@@ -342,11 +356,11 @@ namespace ConvertApiDotNet
             return JsonConvert.DeserializeObject<ConvertApiFile>(result);
         }
 
-        private static async Task<ConvertApiFile> Upload(ConvertApi convertApi, Uri remoteFileUrl)
+        private static async Task<ConvertApiFile> Upload((ConvertApi Uploader, Uri Server) target, Uri remoteFileUrl)
         {
+            var convertApi = target.Uploader;
             var token = convertApi.ResolveInstanceToken();
-            var url = convertApi.NewUriBuilder();
-            url.Path = "/upload";
+            var url = UploadUrl(target);
             url.Query = $"url={WebUtility.UrlEncode(remoteFileUrl.ToString())}";
 
             var responseMessage = await convertApi.Client.PostAsync(url.Uri, ConvertApiConstants.UploadTimeout, null, token);
