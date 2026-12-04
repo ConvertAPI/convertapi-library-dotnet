@@ -6,6 +6,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+## [3.4.0] - 2026-12-04
+
 ### Added
 - Per-instance server, token and HTTP client, so one process can call different ConvertAPI servers and accounts
   at the same time, for example `https://eu-v2.convertapi.com` for EU customers and the global server for the
