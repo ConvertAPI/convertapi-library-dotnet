@@ -1,4 +1,4 @@
-# ConvertAPI C# SDK for .NET
+﻿# ConvertAPI C# SDK for .NET
 
 Convert Word, Excel, PowerPoint and HTML to PDF, turn PDF into Word, JPG or PNG, and extract text from, compress, merge, split or protect PDF files in C# with the [ConvertAPI](https://www.convertapi.com) REST API.
 
@@ -142,6 +142,15 @@ By default, each request goes to the nearest ConvertAPI server. To keep files in
 ```csharp
 ConvertApi.ApiBaseUri = "https://eu-v2.convertapi.com";
 ```
+
+`ApiBaseUri` and `ApiToken` apply to the whole process. To call different servers or accounts at the same time, for example the EU server for some customers and the global server for others, give each `ConvertApi` instance its own settings (version 3.4.0 and later). Create its file parameters with the same instance, so the files upload to its server:
+
+```csharp
+var eu = new ConvertApi(new ConvertApiOptions { BaseUri = ConvertApiServers.Eu, ApiToken = euCustomerToken });
+var result = await eu.ConvertAsync("docx", "pdf", new ConvertApiFileParam(eu, "document.docx"));
+```
+
+`ConvertApiServers` has every server listed in [server locations](https://www.convertapi.com/docs/servers-location): `Global`, `Eu`, `Uk`, `Us`, `Ca`, `As` (Singapore), `Jp` and `Au`. A setting left out of `ConvertApiOptions` falls back to the static one. `ConvertAsync` throws an `ArgumentException` when a file is on a different server than the instance converts on, for example an EU result passed to an instance on the global server. For the converter catalog of that server, use `new ConverterCatalog(eu)`.
 
 ### Convert Word (DOCX) to PDF in C#
 

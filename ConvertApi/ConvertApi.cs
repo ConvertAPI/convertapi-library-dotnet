@@ -28,8 +28,24 @@ namespace ConvertApiDotNet
         /// <c>CONVERTAPI_TOKEN</c> environment variable at each request.
         /// </summary>
         public static string ApiToken;
+
+        /// <summary>
+        /// The server every instance without its own <see cref="ConvertApiOptions.BaseUri"/> sends requests to.
+        /// To call different servers from one process, give each instance its own with
+        /// <see cref="ConvertApi(ConvertApiOptions)"/>.
+        /// </summary>
         public static string ApiBaseUri = "https://v2.convertapi.com";
         private static IConvertApiHttpClient _convertApiHttpClient;
+
+        // An instance with no settings of its own: it reads the static ones at each request. File parameters created
+        // without an instance upload through it.
+        internal static readonly ConvertApi Shared = new ConvertApi();
+
+        // Per-instance settings, set only by the ConvertApiOptions constructor. Null means "use the static one".
+        private readonly Uri _baseUri;
+        private readonly string _apiToken;
+        private readonly IConvertApiHttpClient _httpClient;
+        private readonly bool _hasOptions;
 
         // Where a user finds or gets a token. Tagged so the website can count the visits this message sends.
         private const string TokenUrl = "https://www.convertapi.com/a/signup?ReturnUrl=%2Fa%2Fauthentication&utm_source=dotnet-sdk&utm_medium=referral&utm_campaign=dotnet-sdk&utm_content=error-no-token";
@@ -68,6 +84,60 @@ namespace ConvertApiDotNet
                     " environment variable and call new ConvertApi(). Find your token at " + TokenUrl);
 
             ApiToken = apiToken;
+        }
+
+        /// <summary>
+        /// Initializes a new instance of the ConvertApi class with its own server, token and HTTP client, which
+        /// leaves the static <see cref="ApiBaseUri"/>, <see cref="ApiToken"/> and shared client unchanged. Use it to
+        /// call different servers or accounts from one process at the same time. To upload a file through this
+        /// instance, pass it to the <see cref="ConvertApiFileParam"/> constructor, for example
+        /// <c>new ConvertApiFileParam(convertApi, "file.docx")</c>.
+        /// </summary>
+        /// <param name="options">The settings. A setting left null falls back to the static one.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
+        /// <exception cref="ArgumentException"><see cref="ConvertApiOptions.BaseUri"/> is not an absolute http or https URI.</exception>
+        public ConvertApi(ConvertApiOptions options)
+        {
+            if (options == null)
+                throw new ArgumentNullException(nameof(options));
+
+            var baseUri = options.BaseUri;
+            if (baseUri != null && (!baseUri.IsAbsoluteUri ||
+                                    (baseUri.Scheme != Uri.UriSchemeHttps && baseUri.Scheme != Uri.UriSchemeHttp)))
+                throw new ArgumentException(
+                    $"BaseUri must be an absolute http or https URI, such as {ConvertApiServers.Eu}. It was '{baseUri}'.",
+                    nameof(options));
+
+            // Copied, so changing the options object later does not change this instance.
+            _baseUri = baseUri;
+            _apiToken = string.IsNullOrEmpty(options.ApiToken) ? null : options.ApiToken;
+            _httpClient = options.HttpClient;
+            _hasOptions = true;
+        }
+
+        // True when this instance was created with ConvertApiOptions, even if every setting in them is null.
+        internal bool HasOptions => _hasOptions;
+
+        // A builder for a request URL on this instance's server: its own BaseUri, else the static ApiBaseUri read now.
+        internal UriBuilder NewUriBuilder()
+        {
+            return _baseUri != null ? new UriBuilder(_baseUri) : new UriBuilder(ApiBaseUri);
+        }
+
+        // The client this instance sends requests with: its own, else the shared one.
+        internal IConvertApiHttpClient Client => _httpClient ?? GetClient();
+
+        // The token this instance sends: its own, else the static resolution. Throws before anything is sent when
+        // there is none.
+        internal string ResolveInstanceToken()
+        {
+            return _apiToken ?? ResolveToken();
+        }
+
+        // The token if one is set, or null. For requests that also work without a token.
+        internal string FindInstanceToken()
+        {
+            return _apiToken ?? FindToken();
         }
 
         /// <summary>
@@ -118,7 +188,7 @@ namespace ConvertApiDotNet
         /// <inheritdoc cref="ConvertAsync(string, string, ConvertApiBaseParam[])"/>
         public async Task<ConvertApiResponse> ConvertAsync(string fromFormat, string toFormat, IEnumerable<ConvertApiBaseParam> parameters)
         {
-            var token = ResolveToken();
+            var token = ResolveInstanceToken();
             var content = new MultipartFormDataContent
             {
                 { new StringContent("true"), "StoreFile" }                
@@ -128,6 +198,32 @@ namespace ConvertApiDotNet
 
 
             var validParameters = parameters.Where(n => !ignoredParameters.Contains(n.Name, StringComparer.OrdinalIgnoreCase)).ToList();
+
+            // The server this conversion goes to, read once: the check below and the conversion request both use it,
+            // so a change to the static ApiBaseUri while the uploads are running cannot move the conversion.
+            var serverBuilder = NewUriBuilder();
+            var server = serverBuilder.Uri;
+
+            // A file on another server is not on this one. Checked before waiting for any upload, and only when this
+            // instance or the parameter has its own settings, so code that uses only the static settings behaves as
+            // before.
+            // The results inherit the protection: they are checked later if this instance has its own settings or
+            // any input came from an instance, so a conversion in between cannot drop the restriction.
+            var protectResults = HasOptions;
+            foreach (var fileParameter in validParameters.OfType<ConvertApiFileParam>())
+            {
+                CheckServer(fileParameter.Name, fileParameter.ServerBaseUri, fileParameter.Owner != null, server,
+                    "Create the parameter with this instance, for example new ConvertApiFileParam(convertApi, path).");
+                protectResults |= fileParameter.Owner != null;
+                // Earlier results and uploads: each file is on the server that produced it.
+                foreach (var resultFile in fileParameter.ResultFiles)
+                {
+                    var isProtected = resultFile?.ServerIsInstanceSetting == true;
+                    CheckServer(fileParameter.Name, resultFile?.ServerBaseUri, isProtected, server,
+                        "Convert the file with the instance that produced it, or download it and upload it with this instance.");
+                    protectResults |= isProtected;
+                }
+            }
 
             var dicList = new ParamDictionary();
             var uploadedInputs = new List<ConvertApiFile>();
@@ -159,7 +255,7 @@ namespace ConvertApiDotNet
                             {
                                 try
                                 {
-                                    var apiHost = new Uri(ApiBaseUri).Host;
+                                    var apiHost = server.Host;
                                     if (string.Equals(refUri.Host, apiHost, StringComparison.OrdinalIgnoreCase))
                                     {
                                         uploadedInputs.Add(new ConvertApiFile { Url = refUri });
@@ -196,12 +292,8 @@ namespace ConvertApiDotNet
                 }
             }
             
-            var url = new UriBuilder(ApiBaseUri)
-            {
-                Path = $"convert/{fromFormat}/to/{toFormat}",
-                //We give Token authentication priority if token provided and then Secret
-                /*Query = !string.IsNullOrEmpty(Token) ? $"token={Token}&apikey={ApiKey}" : $"secret={AuthCredentials}"*/
-            };
+            var url = serverBuilder;
+            url.Path = $"convert/{fromFormat}/to/{toFormat}";
 
             TimeSpan? requestTimeOut = null;
             var timeoutParameter = dicList.Find("timeout");
@@ -211,7 +303,7 @@ namespace ConvertApiDotNet
             }
 
 
-            var response = await GetClient().PostAsync(url.Uri, requestTimeOut, content, token);
+            var response = await Client.PostAsync(url.Uri, requestTimeOut, content, token);
             var result = await response.Content.ReadAsStringAsync();
             if (response.StatusCode != HttpStatusCode.OK)
                 throw new ConvertApiException(response.StatusCode, ConvertApiException.MessageFor(response.StatusCode,
@@ -219,10 +311,33 @@ namespace ConvertApiDotNet
             var apiResponse = JsonConvert.DeserializeObject<ConvertApiResponse>(result);
             if (apiResponse != null)
             {
+                // Remember where each result is, so converting it further on another server can be refused.
+                foreach (var file in apiResponse.Files ?? new ConvertApiFile[0])
+                {
+                    if (file == null) continue;
+                    file.ServerBaseUri = server;
+                    file.ServerIsInstanceSetting = protectResults;
+                }
+
                 // Attach uploaded input files so DeleteFilesAsync(response) can remove them later
                 apiResponse.UploadedInputFiles = uploadedInputs;
             }
             return apiResponse;
+        }
+
+        // Throws when a file is on a server other than the one this conversion goes to. Skipped when the server is
+        // unknown, and when neither this instance nor the file's origin has its own settings, so code that uses only
+        // the static settings behaves as before.
+        private void CheckServer(string parameterName, Uri fileServer, bool fileServerIsInstanceSetting, Uri server, string advice)
+        {
+            if (fileServer == null || (!HasOptions && !fileServerIsInstanceSetting))
+                return;
+            if (Uri.Compare(fileServer, server, UriComponents.SchemeAndServer, UriFormat.SafeUnescaped,
+                    StringComparison.OrdinalIgnoreCase) != 0)
+                throw new ArgumentException(
+                    $"The file parameter '{parameterName}' is on {fileServer.GetLeftPart(UriPartial.Authority)}, but this " +
+                    $"ConvertApi instance converts on {server.GetLeftPart(UriPartial.Authority)}. {advice}",
+                    "parameters");
         }
 
         /// <summary>
@@ -339,13 +454,11 @@ namespace ConvertApiDotNet
 
         private async Task<Microsoft.OpenApi.Models.OpenApiDocument> TryFetchOpenApiAsync(string path, System.Threading.CancellationToken ct)
         {
-            var url = new UriBuilder(ApiBaseUri)
-            {
-                Path = path
-            };
+            var url = NewUriBuilder();
+            url.Path = path;
             try
             {
-                var response = await GetClient().GetAsync(url.Uri, ConvertApiConstants.DownloadTimeout, FindToken());
+                var response = await Client.GetAsync(url.Uri, ConvertApiConstants.DownloadTimeout, FindInstanceToken());
                 if (response.StatusCode != HttpStatusCode.OK)
                     return null;
                 var json = await response.Content.ReadAsStringAsync();
@@ -385,13 +498,11 @@ namespace ConvertApiDotNet
         /// <returns>Returns account status like user name, credits left and other information</returns>
         public async Task<ConvertApiUser> GetUserAsync()
         {
-            var token = ResolveToken();
-            var url = new UriBuilder(ApiBaseUri)
-            {
-                Path = "user"
-            };
+            var token = ResolveInstanceToken();
+            var url = NewUriBuilder();
+            url.Path = "user";
 
-            var response = await GetClient().GetAsync(url.Uri, ConvertApiConstants.DownloadTimeout, token);
+            var response = await Client.GetAsync(url.Uri, ConvertApiConstants.DownloadTimeout, token);
             var result = await response.Content.ReadAsStringAsync();
             if (response.StatusCode != HttpStatusCode.OK)
                 throw new ConvertApiException(response.StatusCode,
