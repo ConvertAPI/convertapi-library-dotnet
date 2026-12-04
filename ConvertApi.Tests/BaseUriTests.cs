@@ -54,14 +54,22 @@ public class BaseUriTests
         var eu = new ConvertApi(new ConvertApiOptions { BaseUri = ConvertApiServers.Eu, ApiToken = "eu-token" });
         var other = new ConvertApi(new ConvertApiOptions { BaseUri = new Uri("https://other.example.com"), ApiToken = "other-token" });
 
-        // Interleaved on purpose: neither instance may see the other's server or token.
-        await Task.WhenAll(
+        // The server holds every request until all six first requests (four uploads, two user calls) from both
+        // instances are in flight at once; neither instance may see the other's server or token.
+        _server.Hold();
+        var calls = Task.WhenAll(
             eu.ConvertAsync("docx", "pdf", new ConvertApiFileParam(eu, DocxPath)),
             other.ConvertAsync("docx", "pdf", new ConvertApiFileParam(other, DocxPath)),
             eu.ConvertAsync("docx", "pdf", new ConvertApiFileParam(eu, new Uri("https://example.com/a.docx"))),
             other.ConvertAsync("docx", "pdf", new ConvertApiFileParam(other, new MemoryStream("x"u8.ToArray()), Docx)),
             eu.GetUserAsync(),
             other.GetUserAsync());
+        await _server.WaitUntilPending(6);
+        Assert.That(calls.IsCompleted, Is.False);
+        Assert.That(_server.Requests.Select(r => r.Split(' ')[0]).Distinct(),
+            Is.EquivalentTo(new[] { "eu-v2.convertapi.com", "other.example.com" }), "both instances must be in flight");
+        _server.Release();
+        await calls;
 
         using (Assert.EnterMultipleScope())
         {
@@ -200,6 +208,47 @@ public class BaseUriTests
     }
 
     [Test]
+    public async Task AChangeToTheStaticServerDuringAnUploadDoesNotMoveTheConversion()
+    {
+        // Own token, static server: the conversion must go where the upload went, even if ApiBaseUri changes while
+        // the upload is still running.
+        var convertApi = new ConvertApi(new ConvertApiOptions { ApiToken = "own-token" });
+        _server.Hold();
+        var file = new ConvertApiFileParam(convertApi, DocxPath);
+        var conversion = convertApi.ConvertAsync("docx", "pdf", file);
+        await _server.WaitUntilPending(1);
+
+        ConvertApi.ApiBaseUri = "https://moved.example.com";
+        _server.Release();
+        await conversion;
+
+        Assert.That(_server.Requests, Is.EqualTo(new[]
+        {
+            "v2.convertapi.com POST /upload own-token",
+            "v2.convertapi.com POST /convert/docx/to/pdf own-token",
+        }));
+    }
+
+    [Test]
+    public async Task AFileIdGivenWithAnInstanceStaysOnThatInstanceServer()
+    {
+        const string fileId = "0123456789abcdef0123456789abcdef";
+        var eu = new ConvertApi(new ConvertApiOptions { BaseUri = ConvertApiServers.Eu, ApiToken = "eu-token" });
+        var global = new ConvertApi(new ConvertApiOptions { BaseUri = ConvertApiServers.Global, ApiToken = "global-token" });
+
+        var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+            global.ConvertAsync("docx", "pdf", new ConvertApiFileParam(eu, fileId)));
+        await eu.ConvertAsync("docx", "pdf", new ConvertApiFileParam(eu, fileId));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error!.Message, Does.Contain("is on https://eu-v2.convertapi.com"));
+            // No upload for a FileId, and only the EU conversion was sent.
+            Assert.That(_server.Requests, Is.EqualTo(new[] { "eu-v2.convertapi.com POST /convert/docx/to/pdf eu-token" }));
+        }
+    }
+
+    [Test]
     public void ABaseUriThatIsNotAnAbsoluteHttpUriIsRefused()
     {
         Assert.Throws<ArgumentException>(() => _ = new ConvertApi(new ConvertApiOptions { BaseUri = new Uri("/relative", UriKind.Relative) }));
@@ -221,16 +270,67 @@ public class BaseUriTests
             """{"openapi":"3.0.1","info":{"title":"ConvertAPI","version":"2"},"paths":{"/convert/docx/to/pdf":{"post":{"summary":"DOCX to PDF","responses":{"200":{"description":"OK"}}}}}}""";
 
         private readonly ConcurrentQueue<string> _requests = new();
+        private readonly object _sync = new();
+        private TaskCompletionSource _gate = CompletedGate();
+        private int _pending;
+        private (int Count, TaskCompletionSource Reached)? _waiter;
+
+        private static TaskCompletionSource CompletedGate()
+        {
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            gate.SetResult();
+            return gate;
+        }
+
+        // Holds every request from now on until Release, so requests from several callers are in flight at once.
+        public void Hold()
+        {
+            lock (_sync)
+                _gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        public void Release()
+        {
+            lock (_sync)
+                _gate.TrySetResult();
+        }
+
+        // Completes once this many requests are held at the same time; fails the test after 10 seconds.
+        public async Task WaitUntilPending(int count)
+        {
+            var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_sync)
+            {
+                if (_pending >= count)
+                    return;
+                _waiter = (count, reached);
+            }
+            if (await Task.WhenAny(reached.Task, Task.Delay(TimeSpan.FromSeconds(10))) != reached.Task)
+                Assert.Fail($"Expected {count} requests in flight, saw {_pending}: {string.Join(", ", Requests)}");
+        }
 
         public List<string> Requests => _requests.ToList();
 
         public List<string> RequestsTo(string host) =>
             Requests.Where(r => r.StartsWith(host + " ", StringComparison.Ordinal)).Select(r => r[(host.Length + 1)..]).ToList();
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var uri = request.RequestUri!;
             _requests.Enqueue($"{uri.Host} {request.Method} {uri.AbsolutePath} {request.Headers.Authorization?.Parameter}");
+
+            Task gate;
+            lock (_sync)
+            {
+                gate = _gate.Task;
+                if (!gate.IsCompleted)
+                {
+                    _pending++;
+                    if (_waiter is { } waiter && _pending >= waiter.Count)
+                        waiter.Reached.TrySetResult();
+                }
+            }
+            await gate;
             var json = uri.AbsolutePath switch
             {
                 "/upload" => """{"FileId":"0123456789abcdef0123456789abcdef","FileName":"document.docx","FileExt":"docx"}""",
@@ -239,10 +339,10 @@ public class BaseUriTests
                 "/info/openapi" or "/info/openapi/docx/to/pdf" => OpenApi,
                 _ => throw new InvalidOperationException($"Unexpected request: {request.Method} {uri}"),
             };
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(json, Encoding.UTF8, "application/json"),
-            });
+            };
         }
     }
 }

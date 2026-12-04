@@ -199,19 +199,23 @@ namespace ConvertApiDotNet
 
             var validParameters = parameters.Where(n => !ignoredParameters.Contains(n.Name, StringComparer.OrdinalIgnoreCase)).ToList();
 
-            // A file uploaded to another server is not on this one. Checked before waiting for any upload, and only
-            // when this instance or the parameter has its own settings, so code that uses only the static settings
-            // behaves as before.
+            // The server this conversion goes to, read once: the check below and the conversion request both use it,
+            // so a change to the static ApiBaseUri while the uploads are running cannot move the conversion.
+            var serverBuilder = NewUriBuilder();
+            var server = serverBuilder.Uri;
+
+            // A file on another server is not on this one. Checked before waiting for any upload, and only when this
+            // instance or the parameter has its own settings, so code that uses only the static settings behaves as
+            // before.
             foreach (var fileParameter in validParameters.OfType<ConvertApiFileParam>())
             {
-                var uploadedTo = fileParameter.UploadBaseUri;
+                var uploadedTo = fileParameter.ServerBaseUri;
                 if (uploadedTo == null || (!HasOptions && fileParameter.Owner == null))
                     continue;
-                var server = NewUriBuilder().Uri;
                 if (Uri.Compare(uploadedTo, server, UriComponents.SchemeAndServer, UriFormat.SafeUnescaped,
                         StringComparison.OrdinalIgnoreCase) != 0)
                     throw new ArgumentException(
-                        $"The file parameter '{fileParameter.Name}' uploads to {uploadedTo.GetLeftPart(UriPartial.Authority)}, " +
+                        $"The file parameter '{fileParameter.Name}' is on {uploadedTo.GetLeftPart(UriPartial.Authority)}, " +
                         $"but this ConvertApi instance converts on {server.GetLeftPart(UriPartial.Authority)}. Create the " +
                         "parameter with this instance, for example new ConvertApiFileParam(convertApi, path).",
                         nameof(parameters));
@@ -247,7 +251,7 @@ namespace ConvertApiDotNet
                             {
                                 try
                                 {
-                                    var apiHost = NewUriBuilder().Host;
+                                    var apiHost = server.Host;
                                     if (string.Equals(refUri.Host, apiHost, StringComparison.OrdinalIgnoreCase))
                                     {
                                         uploadedInputs.Add(new ConvertApiFile { Url = refUri });
@@ -284,7 +288,7 @@ namespace ConvertApiDotNet
                 }
             }
             
-            var url = NewUriBuilder();
+            var url = serverBuilder;
             url.Path = $"convert/{fromFormat}/to/{toFormat}";
 
             TimeSpan? requestTimeOut = null;

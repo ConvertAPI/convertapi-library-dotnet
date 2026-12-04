@@ -84,8 +84,9 @@ namespace ConvertApiDotNet
         // The instance this parameter was created with, or null for the static settings.
         internal ConvertApi Owner { get; private set; }
 
-        // The server the upload went to, or null when this parameter uploads nothing.
-        internal Uri UploadBaseUri { get; private set; }
+        // The server the file is on: where the upload went, or for a FileId given with an instance, that instance's
+        // server. Null when unknown: a FileId given without an instance, or an earlier result file.
+        internal Uri ServerBaseUri { get; private set; }
 
         /// <summary>
         /// Convert remote file.
@@ -171,6 +172,12 @@ namespace ConvertApiDotNet
             // If it looks like a FileId, pass it as-is (no upload)
             if (LooksLikeFileId(path))
             {
+                // Uploaded earlier, through this instance's server when one is given: remember it, upload nothing.
+                if (convertApi != null)
+                {
+                    Owner = convertApi;
+                    ServerBaseUri = convertApi.NewUriBuilder().Uri;
+                }
                 Value = new[] { path };
                 return;
             }
@@ -289,7 +296,7 @@ namespace ConvertApiDotNet
             var uploader = convertApi ?? ConvertApi.Shared;
             try
             {
-                UploadBaseUri = uploader.NewUriBuilder().Uri;
+                ServerBaseUri = uploader.NewUriBuilder().Uri;
             }
             catch (Exception)
             {
