@@ -20,6 +20,12 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - `ConvertApiServers` lists every server on https://www.convertapi.com/docs/servers-location: `Global`
   (`v2`, the default), `Eu` (`eu-v2`), `Uk` (`uk-v2`), `Us` (`us-v2`), `Ca` (`ca-v2`), `As` (`as-v2`,
   Singapore), `Jp` (`jp-v2`) and `Au` (`au-v2`).
+- `ConverterCatalog.RefreshInterval` keeps the catalog current in a long-running service without calling
+  `Reload()`: `new ConverterCatalog(convertApi) { RefreshInterval = TimeSpan.FromHours(1) }`. The first read after
+  the interval loads the catalog again; reads made meanwhile return the catalog already loaded, so concurrent reads
+  send one request. If that load fails, reads keep the catalog they have and the load is tried again a minute later
+  (or after the interval, if shorter). The first load and `Reload()` still throw on failure. Without the setting the
+  catalog is loaded once and refreshed only by `Reload()`, as before.
 
 ### Changed
 - `ConvertAsync` on an instance created with `ConvertApiOptions`, or with a file parameter created with an

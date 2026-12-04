@@ -152,6 +152,12 @@ var result = await eu.ConvertAsync("docx", "pdf", new ConvertApiFileParam(eu, "d
 
 `ConvertApiServers` has every server listed in [server locations](https://www.convertapi.com/docs/servers-location): `Global`, `Eu`, `Uk`, `Us`, `Ca`, `As` (Singapore), `Jp` and `Au`. A setting left out of `ConvertApiOptions` falls back to the static one. `ConvertAsync` throws an `ArgumentException` when a file is on a different server than the instance converts on, for example an EU result passed to an instance on the global server. For the converter catalog of that server, use `new ConverterCatalog(eu)`.
 
+The converter catalog is loaded on its first use and kept until you call `Reload()`. In a long-running service, set `RefreshInterval` so it loads again by itself, for example an hour after the last load (version 3.4.0 and later). A failed refresh keeps the catalog already loaded:
+
+```csharp
+var catalog = new ConverterCatalog(eu) { RefreshInterval = TimeSpan.FromHours(1) };
+```
+
 ### Convert Word (DOCX) to PDF in C#
 
 Convert a Word document to PDF. For a DOC file, keep `"docx"` and pass the DOC file name.
