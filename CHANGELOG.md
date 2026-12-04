@@ -6,6 +6,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+## [3.5.0] - 2026-12-04
+
 ### Added
 - `ConverterParameterRangeDto.Separators` and `ConverterParameterRangeDto.ValidateIncrementSequence`, read from the
   API's `x-ca-range` extension when it sends them. On a string parameter, a range without separators limits the text's
