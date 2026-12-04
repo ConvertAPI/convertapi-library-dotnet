@@ -421,14 +421,62 @@ namespace ConvertApiDotNet.Services
             return groups;
         }
 
+        // The API puts the range in its x-ca-range extension: {"from": "1", "to": "200"}, with string values. Numeric
+        // parameters also have minimum/maximum, which are the fallback; string parameters (FileName, PageRange) have
+        // only x-ca-range. Page ranges may add "separators" and "validateIncrementSequence".
         private static ConverterParameterRangeDto GetRange(OpenApiSchema s)
         {
-            string from = null;
-            string to = null;
-            if (s.Minimum.HasValue) from = s.Minimum.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            if (s.Maximum.HasValue) to = s.Maximum.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            if (from == null && to == null) return null;
-            return new ConverterParameterRangeDto { From = from, To = to };
+            OpenApiObject xRange = null;
+            if (s.Extensions != null && s.Extensions.TryGetValue("x-ca-range", out var ext))
+                xRange = ext as OpenApiObject;
+
+            var from = GetRangeValue(xRange, "from")
+                       ?? s.Minimum?.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var to = GetRangeValue(xRange, "to")
+                     ?? s.Maximum?.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var separators = GetRangeSeparators(xRange);
+            bool? validateIncrementSequence = null;
+            if (xRange != null && xRange.TryGetValue("validateIncrementSequence", out var flag))
+            {
+                if (flag is OpenApiBoolean b) validateIncrementSequence = b.Value;
+                else if (flag is OpenApiString fs && bool.TryParse(fs.Value, out var parsed)) validateIncrementSequence = parsed;
+            }
+
+            if (from == null && to == null && separators == null && validateIncrementSequence == null) return null;
+            return new ConverterParameterRangeDto
+            {
+                From = from,
+                To = to,
+                Separators = separators,
+                ValidateIncrementSequence = validateIncrementSequence
+            };
+        }
+
+        private static string GetRangeValue(OpenApiObject range, string key)
+        {
+            if (range == null || !range.TryGetValue(key, out var value) || !(value is IOpenApiPrimitive prim))
+                return null;
+            var v = GetPrimitiveValue(prim);
+            var text = v is IFormattable f
+                ? f.ToString(null, System.Globalization.CultureInfo.InvariantCulture)
+                : v?.ToString();
+            return string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+        }
+
+        private static string[] GetRangeSeparators(OpenApiObject range)
+        {
+            if (range == null || !range.TryGetValue("separators", out var value)) return null;
+            IEnumerable<IOpenApiAny> items;
+            if (value is OpenApiArray arr) items = arr;
+            else if (value is OpenApiString) items = new[] { value };
+            else return null;
+            // A separator may be a space, so keep the values as sent; drop only empty ones.
+            var separators = items.OfType<OpenApiString>()
+                .Select(i => i.Value)
+                .Where(v => !string.IsNullOrEmpty(v))
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+            return separators.Length > 0 ? separators : null;
         }
 
         private static string[] GetAllowedExtensions(OpenApiSchema s)
