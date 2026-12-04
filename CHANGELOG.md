@@ -24,8 +24,9 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 ### Changed
 - `ConvertAsync` on an instance created with `ConvertApiOptions`, or with a file parameter created with an
   instance, throws `ArgumentException` before converting when a file is on a different server than the instance
-  converts on: uploaded there, given as a FileId with an instance of that server, or an earlier result produced
-  there. Code that uses only the static settings is not affected.
+  converts on: uploaded there, given as a FileId with an instance of that server, or an earlier result or
+  uploaded file from there. A result keeps this restriction when it was produced from a file that had it, even by
+  an instance without settings. Code that uses only the static settings is not affected.
 - `ConvertAsync` reads the server once, when it starts, and sends the conversion there. A change to
   `ConvertApi.ApiBaseUri` while its uploads are still running no longer moves the conversion to the new server.
 - A literal `new ConvertApi(null)` no longer compiles because it matches two constructors; it always threw

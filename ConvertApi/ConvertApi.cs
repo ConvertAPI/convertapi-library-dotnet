@@ -207,14 +207,22 @@ namespace ConvertApiDotNet
             // A file on another server is not on this one. Checked before waiting for any upload, and only when this
             // instance or the parameter has its own settings, so code that uses only the static settings behaves as
             // before.
+            // The results inherit the protection: they are checked later if this instance has its own settings or
+            // any input came from an instance, so a conversion in between cannot drop the restriction.
+            var protectResults = HasOptions;
             foreach (var fileParameter in validParameters.OfType<ConvertApiFileParam>())
             {
                 CheckServer(fileParameter.Name, fileParameter.ServerBaseUri, fileParameter.Owner != null, server,
                     "Create the parameter with this instance, for example new ConvertApiFileParam(convertApi, path).");
-                // Earlier results: each file was produced on the server that converted it.
+                protectResults |= fileParameter.Owner != null;
+                // Earlier results and uploads: each file is on the server that produced it.
                 foreach (var resultFile in fileParameter.ResultFiles)
-                    CheckServer(fileParameter.Name, resultFile?.ServerBaseUri, resultFile?.ServerIsInstanceSetting == true, server,
-                        "Convert the result with the instance that produced it, or download it and upload it with this instance.");
+                {
+                    var isProtected = resultFile?.ServerIsInstanceSetting == true;
+                    CheckServer(fileParameter.Name, resultFile?.ServerBaseUri, isProtected, server,
+                        "Convert the file with the instance that produced it, or download it and upload it with this instance.");
+                    protectResults |= isProtected;
+                }
             }
 
             var dicList = new ParamDictionary();
@@ -308,7 +316,7 @@ namespace ConvertApiDotNet
                 {
                     if (file == null) continue;
                     file.ServerBaseUri = server;
-                    file.ServerIsInstanceSetting = HasOptions;
+                    file.ServerIsInstanceSetting = protectResults;
                 }
 
                 // Attach uploaded input files so DeleteFilesAsync(response) can remove them later

@@ -327,10 +327,24 @@ namespace ConvertApiDotNet
             }
         }
 
+        // The uploaded file, marked with the server it is on, so reusing it elsewhere (new ConvertApiFileParam(uploaded))
+        // is checked like a result. It is protected when it was uploaded with an instance rather than the static settings.
+        private static ConvertApiFile Stamped(string json, UriBuilder url, ConvertApi uploader)
+        {
+            var file = JsonConvert.DeserializeObject<ConvertApiFile>(json);
+            if (file != null)
+            {
+                file.ServerBaseUri = new Uri(url.Uri.GetLeftPart(UriPartial.Authority));
+                file.ServerIsInstanceSetting = !ReferenceEquals(uploader, ConvertApi.Shared);
+            }
+            return file;
+        }
+
         private static async Task<ConvertApiFile> Upload((ConvertApi Uploader, Uri Server) target, Stream fileStream, string fileName)
         {
             var convertApi = target.Uploader;
             HttpResponseMessage responseMessage;
+            UriBuilder url;
             using (var content = new StreamContent(fileStream))
             {
                 // Inside the using, so a missing token still disposes the stream, as a failed upload always did.
@@ -341,7 +355,7 @@ namespace ConvertApiDotNet
                     FileNameStar = Path.GetFileName(fileName)
                 };
 
-                var url = UploadUrl(target);
+                url = UploadUrl(target);
 
                 responseMessage = await convertApi.Client.PostAsync(url.Uri, ConvertApiConstants.UploadTimeout, content, token);
             }
@@ -353,7 +367,7 @@ namespace ConvertApiDotNet
                     ConvertApiException.MessageFor(responseMessage.StatusCode, $"Unable to upload file. {responseMessage.ReasonPhrase}"), result);
             }
 
-            return JsonConvert.DeserializeObject<ConvertApiFile>(result);
+            return Stamped(result, url, convertApi);
         }
 
         private static async Task<ConvertApiFile> Upload((ConvertApi Uploader, Uri Server) target, Uri remoteFileUrl)
@@ -371,7 +385,7 @@ namespace ConvertApiDotNet
                     ConvertApiException.MessageFor(responseMessage.StatusCode, $"Unable to upload file. {responseMessage.ReasonPhrase}"), result);
             }
 
-            return JsonConvert.DeserializeObject<ConvertApiFile>(result);
+            return Stamped(result, url, convertApi);
         }
 
         /// <summary>

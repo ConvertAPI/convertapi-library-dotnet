@@ -279,6 +279,48 @@ public class BaseUriTests
     }
 
     [Test]
+    public async Task AnUploadedFileIsReusedOnlyOnTheServerItWasUploadedTo()
+    {
+        var eu = new ConvertApi(new ConvertApiOptions { BaseUri = ConvertApiServers.Eu, ApiToken = "eu-token" });
+        var global = new ConvertApi(new ConvertApiOptions { BaseUri = ConvertApiServers.Global, ApiToken = "global-token" });
+        var uploaded = await new ConvertApiFileParam(eu, DocxPath).GetUploadedFileAsync();
+
+        var onGlobal = await Assert.ThrowsAsync<ArgumentException>(() =>
+            global.ConvertAsync("docx", "pdf", new ConvertApiFileParam(uploaded)));
+        var onStatic = await Assert.ThrowsAsync<ArgumentException>(() =>
+            new ConvertApi().ConvertAsync("docx", "pdf", new ConvertApiFileParam(uploaded)));
+        await eu.ConvertAsync("docx", "pdf", new ConvertApiFileParam(uploaded));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(onGlobal!.Message, Does.Contain("is on https://eu-v2.convertapi.com"));
+            Assert.That(onStatic, Is.Not.Null);
+            Assert.That(_server.Requests, Is.EqualTo(new[]
+            {
+                "eu-v2.convertapi.com POST /upload eu-token",
+                "eu-v2.convertapi.com POST /convert/docx/to/pdf eu-token",
+            }), "nothing may be sent to another server");
+        }
+    }
+
+    [Test]
+    public async Task AConversionInBetweenKeepsTheServerRestriction()
+    {
+        var eu = new ConvertApi(new ConvertApiOptions { BaseUri = ConvertApiServers.Eu, ApiToken = "eu-token" });
+        var file = new ConvertApiFileParam(eu, DocxPath);
+        // An instance without settings converts the EU file on the EU server, which is allowed...
+        ConvertApi.ApiBaseUri = "https://eu-v2.convertapi.com";
+        var intermediate = await new ConvertApi().ConvertAsync("docx", "pdf", file);
+        // ...but its result stays tied to the EU server after the static server changes.
+        ConvertApi.ApiBaseUri = "https://v2.convertapi.com";
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            new ConvertApi().ConvertAsync("docx", "pdf", new ConvertApiFileParam(intermediate)));
+
+        Assert.That(_server.Requests.Where(r => r.StartsWith("v2.", StringComparison.Ordinal)), Is.Empty);
+    }
+
+    [Test]
     public async Task WithOnlyStaticSettingsAResultIsConvertedFurtherAsBefore()
     {
         var first = await new ConvertApi().ConvertAsync("docx", "pdf", new ConvertApiFileParam(DocxPath));
@@ -392,7 +434,7 @@ public class BaseUriTests
             await gate;
             var json = uri.AbsolutePath switch
             {
-                "/upload" => """{"FileId":"0123456789abcdef0123456789abcdef","FileName":"document.docx","FileExt":"docx"}""",
+                "/upload" => $$"""{"FileId":"0123456789abcdef0123456789abcdef","FileName":"document.docx","FileExt":"docx","Url":"https://{{uri.Host}}/d/0123456789abcdef0123456789abcdef"}""",
                 "/convert/docx/to/pdf" => $$"""{"ConversionCost":1,"Files":[{"FileName":"document.pdf","FileExt":"pdf","FileSize":3,"Url":"https://{{uri.Host}}/d/test/document.pdf"}]}""",
                 "/user" => """{"Active":true}""",
                 "/info/openapi" or "/info/openapi/docx/to/pdf" => OpenApi,
