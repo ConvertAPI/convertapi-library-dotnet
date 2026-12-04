@@ -73,11 +73,19 @@ namespace ConvertApiDotNet
     /// <summary>
     /// A file to convert: a local path, a <see cref="FileInfo"/>, a stream, a remote URL, an uploaded FileId, or
     /// the result of an earlier conversion. Local files, streams and URLs start uploading as soon as the parameter
-    /// is created; <c>ConvertAsync</c> waits for them.
+    /// is created; <c>ConvertAsync</c> waits for them. They upload to the static <see cref="ConvertApi.ApiBaseUri"/>
+    /// with the static token, unless the constructor is given a <see cref="ConvertApi"/> instance: then they upload
+    /// with that instance's server, token and HTTP client (see <see cref="ConvertApiOptions"/>).
     /// </summary>
     public class ConvertApiFileParam : ConvertApiBaseParam
     {
         private Task<ConvertApiFile> Tasks { get; set; }
+
+        // The instance this parameter was created with, or null for the static settings.
+        internal ConvertApi Owner { get; private set; }
+
+        // The server the upload went to, or null when this parameter uploads nothing.
+        internal Uri UploadBaseUri { get; private set; }
 
         /// <summary>
         /// Convert remote file.
@@ -92,7 +100,23 @@ namespace ConvertApiDotNet
         /// </summary>
         public ConvertApiFileParam(string name, Uri url) : base(name)
         {
-            Tasks = Upload(url);
+            Tasks = Upload(StartUpload(null), url);
+        }
+
+        /// <summary>
+        /// Convert a remote file, uploaded with the server, token and HTTP client of <paramref name="convertApi"/>.
+        /// </summary>
+        public ConvertApiFileParam(ConvertApi convertApi, Uri url) : this(convertApi, "file", url)
+        {
+        }
+
+        /// <summary>
+        /// Convert a remote file, uploaded with the server, token and HTTP client of <paramref name="convertApi"/> and
+        /// passed under the parameter name <paramref name="name"/>.
+        /// </summary>
+        public ConvertApiFileParam(ConvertApi convertApi, string name, Uri url) : base(name)
+        {
+            Tasks = Upload(StartUpload(RequireInstance(convertApi)), url);
         }
 
         /// <summary>
@@ -108,6 +132,30 @@ namespace ConvertApiDotNet
         /// </summary>
         public ConvertApiFileParam(string name, string path) : base(name)
         {
+            InitFromPath(null, path);
+        }
+
+        /// <summary>
+        /// Convert a local file, uploaded with the server, token and HTTP client of <paramref name="convertApi"/>, or
+        /// reference a file already uploaded to that server by its FileId.
+        /// </summary>
+        /// <param name="convertApi">The instance to upload with.</param>
+        /// <param name="path">Path to a local file or a 32-character lowercase FileId.</param>
+        public ConvertApiFileParam(ConvertApi convertApi, string path) : this(convertApi, "file", path)
+        {
+        }
+
+        /// <summary>
+        /// Convert a local file or an uploaded FileId with <paramref name="convertApi"/>, passed under the parameter
+        /// name <paramref name="name"/>.
+        /// </summary>
+        public ConvertApiFileParam(ConvertApi convertApi, string name, string path) : base(name)
+        {
+            InitFromPath(RequireInstance(convertApi), path);
+        }
+
+        private void InitFromPath(ConvertApi convertApi, string path)
+        {
             if (string.IsNullOrWhiteSpace(path))
                 throw new ArgumentException(
                     "Value must be a non-empty local file path or a 32-character lowercase FileId.",
@@ -116,7 +164,7 @@ namespace ConvertApiDotNet
             // Prefer an existing local file path
             if (File.Exists(path))
             {
-                Tasks = Upload(new FileInfo(path));
+                Tasks = Upload(StartUpload(convertApi), new FileInfo(path));
                 return;
             }
 
@@ -146,7 +194,23 @@ namespace ConvertApiDotNet
         /// </summary>
         public ConvertApiFileParam(string name, FileInfo file) : base(name)
         {
-            Tasks = Upload(file);
+            Tasks = Upload(StartUpload(null), file);
+        }
+
+        /// <summary>
+        /// Convert a local file, uploaded with the server, token and HTTP client of <paramref name="convertApi"/>.
+        /// </summary>
+        public ConvertApiFileParam(ConvertApi convertApi, FileInfo file) : this(convertApi, "File", file)
+        {
+        }
+
+        /// <summary>
+        /// Convert a local file, uploaded with the server, token and HTTP client of <paramref name="convertApi"/> and
+        /// passed under the parameter name <paramref name="name"/>.
+        /// </summary>
+        public ConvertApiFileParam(ConvertApi convertApi, string name, FileInfo file) : base(name)
+        {
+            Tasks = Upload(StartUpload(RequireInstance(convertApi)), file);
         }
 
         /// <summary>
@@ -163,7 +227,24 @@ namespace ConvertApiDotNet
         /// </summary>
         public ConvertApiFileParam(string name, Stream fileStream, string fileName) : base(name)
         {
-            Tasks = Upload(fileStream, fileName);
+            Tasks = Upload(StartUpload(null), fileStream, fileName);
+        }
+
+        /// <summary>
+        /// Convert a stream, uploaded with the server, token and HTTP client of <paramref name="convertApi"/>. The
+        /// stream is disposed after the upload.
+        /// </summary>
+        public ConvertApiFileParam(ConvertApi convertApi, Stream fileStream, string fileName) : this(convertApi, "File", fileStream, fileName)
+        {
+        }
+
+        /// <summary>
+        /// Convert a stream, uploaded with the server, token and HTTP client of <paramref name="convertApi"/> and
+        /// passed under the parameter name <paramref name="name"/>. The stream is disposed after the upload.
+        /// </summary>
+        public ConvertApiFileParam(ConvertApi convertApi, string name, Stream fileStream, string fileName) : base(name)
+        {
+            Tasks = Upload(StartUpload(RequireInstance(convertApi)), fileStream, fileName);
         }
 
         /// <summary>
@@ -195,33 +276,53 @@ namespace ConvertApiDotNet
             Value = response.Files.Select(s => s.Url.ToString()).ToArray();
         }
 
-        private static async Task<ConvertApiFile> Upload(FileInfo file)
+        private static ConvertApi RequireInstance(ConvertApi convertApi)
+        {
+            return convertApi ?? throw new ArgumentNullException(nameof(convertApi));
+        }
+
+        // Records who uploads and where, and returns the instance to upload with: the given one, or for null the
+        // shared one that reads the static settings at each request, as uploads always did.
+        private ConvertApi StartUpload(ConvertApi convertApi)
+        {
+            Owner = convertApi;
+            var uploader = convertApi ?? ConvertApi.Shared;
+            try
+            {
+                UploadBaseUri = uploader.NewUriBuilder().Uri;
+            }
+            catch (Exception)
+            {
+                // A missing or malformed static ApiBaseUri fails the upload itself, as before.
+            }
+            return uploader;
+        }
+
+        private static async Task<ConvertApiFile> Upload(ConvertApi convertApi, FileInfo file)
         {
             using (var fileStream = file.OpenRead())
             {
-                return await Upload(fileStream, fileStream.Name);
+                return await Upload(convertApi, fileStream, fileStream.Name);
             }
         }
 
-        private static async Task<ConvertApiFile> Upload(Stream fileStream, string fileName)
+        private static async Task<ConvertApiFile> Upload(ConvertApi convertApi, Stream fileStream, string fileName)
         {
             HttpResponseMessage responseMessage;
             using (var content = new StreamContent(fileStream))
             {
                 // Inside the using, so a missing token still disposes the stream, as a failed upload always did.
-                var token = ConvertApi.ResolveToken();
+                var token = convertApi.ResolveInstanceToken();
                 content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
                 content.Headers.ContentDisposition = new ContentDispositionHeaderValue("attachment")
                 {
                     FileNameStar = Path.GetFileName(fileName)
                 };
 
-                var url = new UriBuilder(ConvertApi.ApiBaseUri)
-                {
-                    Path = "/upload",
-                };
+                var url = convertApi.NewUriBuilder();
+                url.Path = "/upload";
 
-                responseMessage = await ConvertApi.GetClient().PostAsync(url.Uri, ConvertApiConstants.UploadTimeout, content, token);
+                responseMessage = await convertApi.Client.PostAsync(url.Uri, ConvertApiConstants.UploadTimeout, content, token);
             }
 
             var result = await responseMessage.Content.ReadAsStringAsync();
@@ -234,16 +335,14 @@ namespace ConvertApiDotNet
             return JsonConvert.DeserializeObject<ConvertApiFile>(result);
         }
 
-        private static async Task<ConvertApiFile> Upload(Uri remoteFileUrl)
+        private static async Task<ConvertApiFile> Upload(ConvertApi convertApi, Uri remoteFileUrl)
         {
-            var token = ConvertApi.ResolveToken();
-            var url = new UriBuilder(ConvertApi.ApiBaseUri)
-            {
-                Path = "/upload",
-                Query = $"url={WebUtility.UrlEncode(remoteFileUrl.ToString())}"
-            };
+            var token = convertApi.ResolveInstanceToken();
+            var url = convertApi.NewUriBuilder();
+            url.Path = "/upload";
+            url.Query = $"url={WebUtility.UrlEncode(remoteFileUrl.ToString())}";
 
-            var responseMessage = await ConvertApi.GetClient().PostAsync(url.Uri, ConvertApiConstants.UploadTimeout, null, token);
+            var responseMessage = await convertApi.Client.PostAsync(url.Uri, ConvertApiConstants.UploadTimeout, null, token);
             var result = await responseMessage.Content.ReadAsStringAsync();
             if (responseMessage.StatusCode != HttpStatusCode.OK)
             {

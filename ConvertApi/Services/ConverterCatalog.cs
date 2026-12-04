@@ -34,6 +34,16 @@ namespace ConvertApiDotNet.Services
         {
         }
 
+        /// <summary>
+        /// A catalog read from the server and with the HTTP client of <paramref name="convertApi"/>, for example an
+        /// instance created with <see cref="ConvertApiOptions.BaseUri"/> set to <see cref="ConvertApiServers.Eu"/>.
+        /// </summary>
+        /// <exception cref="ArgumentNullException"><paramref name="convertApi"/> is null.</exception>
+        public ConverterCatalog(ConvertApi convertApi)
+            : this((convertApi ?? throw new ArgumentNullException(nameof(convertApi))).NewUriBuilder().Uri, convertApi.Client)
+        {
+        }
+
         public ConverterCatalog(Uri baseUri, IConvertApiHttpClient http)
         {
             _baseUri = baseUri ?? throw new ArgumentNullException(nameof(baseUri));

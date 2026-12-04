@@ -6,6 +6,27 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+### Added
+- Per-instance server, token and HTTP client, so one process can call different ConvertAPI servers and accounts
+  at the same time, for example `https://eu-v2.convertapi.com` for EU customers and the global server for the
+  rest: `new ConvertApi(new ConvertApiOptions { BaseUri = ConvertApiServers.Eu, ApiToken = token })`. Such an
+  instance sends every request it makes (conversions, `GetUserAsync`, `GetConverterInfo`) to its own server
+  with its own token, and never changes the static `ConvertApi.ApiBaseUri` or `ConvertApi.ApiToken`. A setting
+  left null falls back to the static one, read at each request as before.
+- `ConvertApiFileParam` constructors that take a `ConvertApi` instance, for example
+  `new ConvertApiFileParam(convertApi, "file.docx")`, upload with that instance's server, token and client.
+  The constructors without an instance upload with the static settings, as before.
+- `new ConverterCatalog(convertApi)` reads the catalog from that instance's server with its client.
+- `ConvertApiServers.Global` (`https://v2.convertapi.com`) and `ConvertApiServers.Eu` (`https://eu-v2.convertapi.com`).
+
+### Changed
+- `ConvertAsync` on an instance created with `ConvertApiOptions`, or with a file parameter created with an
+  instance, throws `ArgumentException` before converting when a file was uploaded to a different server than
+  the instance converts on. Code that uses only the static settings is not affected.
+- A literal `new ConvertApi(null)` no longer compiles because it matches two constructors; it always threw
+  `ArgumentNullException`. `new ConvertApi((string)null)` still compiles and throws as before. The same holds
+  for `new ConvertApiFileParam(null, ...)` with a literal null name: cast it, `(string)null`.
+
 ## [3.3.0] - 2026-11-12
 
 ### Added
