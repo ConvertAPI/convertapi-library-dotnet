@@ -6,6 +6,19 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+### Added
+- `ConverterParameterRangeDto.Separators` and `ConverterParameterRangeDto.ValidateIncrementSequence`, read from the
+  API's `x-ca-range` extension when it sends them. On a string parameter, a range without separators limits the text's
+  length (for example `FileName`, 1 to 200 characters); a range with separators is a page range (`PageRange`): digits
+  and those separators only, every number between `From` and `To`, and in increasing order when
+  `ValidateIncrementSequence` is true. Both are null when the API does not send them.
+
+### Fixed
+- `ConverterCatalog` returned no `Range` for parameters whose range is only in the API's `x-ca-range` extension, which
+  is every string parameter with a range: `FileName` on 332 converters, `PageRange` on 62 and `WorksheetIndex` on 3.
+  The catalog now reads `x-ca-range` and falls back to the schema's `minimum` and `maximum`. Numeric parameters return
+  the same ranges as before.
+
 ## [3.4.0] - 2026-12-04
 
 ### Added

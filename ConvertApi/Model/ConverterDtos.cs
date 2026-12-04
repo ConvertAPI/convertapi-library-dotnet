@@ -163,19 +163,35 @@ namespace ConvertApiDotNet.Model
     }
 
     /// <summary>
-    /// Range of allowed values
+    /// Range of allowed values. For a numeric parameter it limits the value. For a string parameter it means one of
+    /// two things: without <see cref="Separators"/> it limits the text's length, and with them the value is a page
+    /// range whose numbers must be within the range.
     /// </summary>
     public class ConverterParameterRangeDto
     {
         /// <summary>
-        /// Start value of the range
+        /// Start value of the range: the minimum value, the minimum text length, or the first allowed page.
         /// </summary>
         public string From { get; set; }
 
         /// <summary>
-        /// End value of the range
+        /// End value of the range: the maximum value, the maximum text length, or the last allowed page.
         /// </summary>
         public string To { get; set; }
+
+        /// <summary>
+        /// Characters that separate the numbers of a page range, for example <c>"-"</c> in <c>1-10</c>. Null when the
+        /// API sends none. On a string parameter, null means <see cref="From"/> and <see cref="To"/> limit the text's
+        /// length (for example a file name of 1 to 200 characters). When set, the value is a page range: only digits and
+        /// these separators, and every number must be between <see cref="From"/> and <see cref="To"/>.
+        /// </summary>
+        public string[] Separators { get; set; }
+
+        /// <summary>
+        /// For a page range (see <see cref="Separators"/>): true when the numbers must increase from left to right, so
+        /// <c>1-10</c> is valid and <c>10-1</c> is not; false when any order is allowed. Null when the API does not say.
+        /// </summary>
+        public bool? ValidateIncrementSequence { get; set; }
     }
 
     /// <summary>
