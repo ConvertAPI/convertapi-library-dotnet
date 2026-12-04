@@ -39,6 +39,11 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   `ArgumentNullException`. `new ConvertApi((string)null)` still compiles and throws as before. The same holds
   for `new ConvertApiFileParam(null, ...)` with a literal null name: cast it, `(string)null`.
 
+### Fixed
+- The first synchronous read of a `ConverterCatalog` (`GetAllConverters`, `GetConverter`, `GetConvertersByTags`,
+  `GetTags`) no longer deadlocks when called on a UI thread or in a classic ASP.NET request. It now loads the
+  catalog on the thread pool. A refresh made by `RefreshInterval` does the same.
+
 ## [3.3.0] - 2026-11-12
 
 ### Added

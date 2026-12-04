@@ -174,7 +174,9 @@ namespace ConvertApiDotNet.Services
             var snapshot = _snapshot;
             if (snapshot == null)
             {
-                LoadInternal(force: false).GetAwaiter().GetResult();
+                // The reads are synchronous. The load runs on the thread pool, so its continuations never need the
+                // caller's synchronization context (a UI thread or classic ASP.NET request) that this wait blocks.
+                Task.Run(() => LoadInternal(force: false)).GetAwaiter().GetResult();
                 return _snapshot;
             }
 
@@ -205,7 +207,8 @@ namespace ConvertApiDotNet.Services
                     return;
                 try
                 {
-                    Apply(FetchAsync().GetAwaiter().GetResult());
+                    // On the thread pool for the same reason as the first load in EnsureLoaded.
+                    Apply(Task.Run(FetchAsync).GetAwaiter().GetResult());
                 }
                 catch (Exception)
                 {

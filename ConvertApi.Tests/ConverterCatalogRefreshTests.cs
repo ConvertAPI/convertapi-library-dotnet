@@ -215,6 +215,49 @@ public class ConverterCatalogRefreshTests
         Assert.That(catalog.GetAllConverters(), Has.Count.EqualTo(2));
     }
 
+    // A UI thread or classic ASP.NET request blocked in a synchronous read never runs what is posted to its context.
+    // The HTTP continuations must therefore not need that context, or the read never returns.
+    [Test]
+    public async Task AnExpiredReadOnABlockedSynchronizationContextDoesNotDeadlock()
+    {
+        var catalog = NewCatalog(Interval);
+        catalog.GetAllConverters();
+        _server.Converters = 2;
+        _clock.Advance(Interval);
+
+        Assert.That(await ReadOnBlockedContext(catalog), Is.EqualTo(2));
+    }
+
+    [Test]
+    public async Task AFirstReadOnABlockedSynchronizationContextDoesNotDeadlock()
+    {
+        var catalog = NewCatalog(null);
+        Assert.That(await ReadOnBlockedContext(catalog), Is.EqualTo(1));
+    }
+
+    // Reads on a thread whose context never runs posted work, while the server answers asynchronously.
+    private async Task<int> ReadOnBlockedContext(ConverterCatalog catalog)
+    {
+        _server.Hold();
+        var count = -1;
+        var thread = new Thread(() =>
+        {
+            SynchronizationContext.SetSynchronizationContext(new BlockedContext());
+            count = catalog.GetAllConverters().Count;
+        }) { IsBackground = true };
+        thread.Start();
+        await _server.WaitUntilPending(1);
+        _server.Release();
+        Assert.That(thread.Join(TimeSpan.FromSeconds(10)), Is.True, "the read deadlocked");
+        return count;
+    }
+
+    private sealed class BlockedContext : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback d, object? state) { }
+        public override void Send(SendOrPostCallback d, object? state) => throw new InvalidOperationException("blocked");
+    }
+
     private static async Task WaitUntil(Func<bool> condition)
     {
         var deadline = DateTime.UtcNow.AddSeconds(10);
