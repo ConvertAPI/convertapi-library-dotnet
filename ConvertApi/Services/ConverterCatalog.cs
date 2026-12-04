@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -21,13 +22,25 @@ namespace ConvertApiDotNet.Services
     /// </summary>
     public class ConverterCatalog : IConverterCatalog
     {
+        /// <summary>
+        /// After a failed automatic refresh, the next one is tried on a read this much later, or after
+        /// <see cref="RefreshInterval"/> if that is shorter.
+        /// </summary>
+        internal static readonly TimeSpan RetryDelayAfterFailure = TimeSpan.FromMinutes(1);
+
+        private static readonly Stopwatch MonotonicClock = Stopwatch.StartNew();
+
         private readonly Uri _baseUri;
         private readonly IConvertApiHttpClient _http;
 
         private readonly SemaphoreSlim _loadSync = new SemaphoreSlim(1, 1);
-        private volatile bool _loaded;
-        private List<ConverterDto> _converters = new List<ConverterDto>();
-        private List<TagDto> _tags = new List<TagDto>();
+        // Null until the first load succeeds. The converters, the tags and the time they were loaded are swapped as
+        // one object, so a reader never sees the converters of one load with the tags of another.
+        private volatile Snapshot _snapshot;
+        // 0 means no automatic refresh.
+        private long _refreshIntervalTicks;
+        // Clock time before which no automatic refresh is tried, set after a failed one.
+        private long _retryAfterTicks;
 
         public ConverterCatalog()
             : this(new Uri(ConvertApi.ApiBaseUri), ConvertApi.GetClient())
@@ -50,32 +63,68 @@ namespace ConvertApiDotNet.Services
             _http = http ?? throw new ArgumentNullException(nameof(http));
         }
 
+        /// <summary>
+        /// How long a loaded catalog is used before a read loads it again from the server, so a long-running service
+        /// sees new and changed converters without calling <see cref="Reload"/>. Null, the default, keeps the catalog
+        /// until <see cref="Reload"/> is called.
+        /// </summary>
+        /// <remarks>
+        /// The first read after the interval loads the catalog again; reads made while it loads return the catalog
+        /// already loaded instead of waiting, so concurrent reads cause one request. If that load fails, the read
+        /// returns the catalog already loaded and does not throw, and the load is tried again on a read a minute later
+        /// (or after the interval, if that is shorter). The first load, and <see cref="Reload"/>, still throw on failure.
+        /// </remarks>
+        /// <example>
+        /// <code>
+        /// var catalog = new ConverterCatalog(convertApi) { RefreshInterval = TimeSpan.FromHours(1) };
+        /// </code>
+        /// </example>
+        /// <exception cref="ArgumentOutOfRangeException">The value is zero or negative.</exception>
+        public TimeSpan? RefreshInterval
+        {
+            get
+            {
+                var ticks = Interlocked.Read(ref _refreshIntervalTicks);
+                return ticks == 0 ? (TimeSpan?)null : TimeSpan.FromTicks(ticks);
+            }
+            set
+            {
+                if (value.HasValue && value.Value <= TimeSpan.Zero)
+                    throw new ArgumentOutOfRangeException(nameof(value), value, "The refresh interval must be positive, or null for no automatic refresh.");
+                Interlocked.Exchange(ref _refreshIntervalTicks, value?.Ticks ?? 0);
+            }
+        }
+
+        /// <summary>
+        /// Monotonic time used to decide when the catalog expires. Tests replace it.
+        /// </summary>
+        internal Func<TimeSpan> Clock { get; set; } = () => MonotonicClock.Elapsed;
+
         public List<ConverterDto> GetAllConverters()
         {
-            EnsureLoaded();
-            return _converters;
+            return EnsureLoaded().Converters;
         }
 
         public ConverterDto GetConverter(string sourceFormat, string destinationFormat)
         {
-            EnsureLoaded();
+            var converters = EnsureLoaded().Converters;
             if (string.IsNullOrWhiteSpace(sourceFormat) || string.IsNullOrWhiteSpace(destinationFormat))
                 return null;
             var src = TrimDot(sourceFormat);
             var dst = TrimDot(destinationFormat);
-            return _converters.FirstOrDefault(c =>
+            return converters.FirstOrDefault(c =>
                 string.Equals(c.SourceFormat, src, StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(c.DestinationFormat, dst, StringComparison.OrdinalIgnoreCase));
         }
 
         public List<ConverterDto> GetConvertersByTags(List<string> tags = null)
         {
-            EnsureLoaded();
+            var converters = EnsureLoaded().Converters;
             if (tags == null || tags.Count == 0)
-                return _converters;
+                return converters;
             var wanted = tags.Where(t => !string.IsNullOrWhiteSpace(t)).Select(t => t.Trim()).ToList();
-            if (wanted.Count == 0) return _converters;
-            return _converters.Where(c => ContainsAllTags(c.Tags, wanted)).ToList();
+            if (wanted.Count == 0) return converters;
+            return converters.Where(c => ContainsAllTags(c.Tags, wanted)).ToList();
         }
 
         public List<ConverterDto> SearchConverters(string[] terms)
@@ -112,8 +161,7 @@ namespace ConvertApiDotNet.Services
 
         public List<TagDto> GetTags()
         {
-            EnsureLoaded();
-            return _tags;
+            return EnsureLoaded().Tags;
         }
 
         public async Task Reload()
@@ -121,42 +169,112 @@ namespace ConvertApiDotNet.Services
             await LoadInternal(force: true).ConfigureAwait(false);
         }
 
-        private void EnsureLoaded()
+        private Snapshot EnsureLoaded()
         {
-            if (_loaded) return;
-            // Avoid deadlocks by waiting on background thread
-            LoadInternal(force: false).GetAwaiter().GetResult();
+            var snapshot = _snapshot;
+            if (snapshot == null)
+            {
+                // The reads are synchronous. The load runs on the thread pool, so its continuations never need the
+                // caller's synchronization context (a UI thread or classic ASP.NET request) that this wait blocks.
+                Task.Run(() => LoadInternal(force: false)).GetAwaiter().GetResult();
+                return _snapshot;
+            }
+
+            if (IsRefreshDue(snapshot))
+                RefreshForReader();
+            return _snapshot;
         }
 
-        private async Task LoadInternal(bool force)
+        private bool IsRefreshDue(Snapshot snapshot)
         {
-            if (_loaded && !force) return;
-            await _loadSync.WaitAsync().ConfigureAwait(false);
+            var interval = Interlocked.Read(ref _refreshIntervalTicks);
+            if (interval == 0)
+                return false;
+            var now = Clock().Ticks;
+            return now - snapshot.LoadedAtTicks >= interval && now >= Interlocked.Read(ref _retryAfterTicks);
+        }
+
+        // Loads the catalog again for a read that found it expired. Only one caller loads at a time; a read that finds
+        // a load already running returns the catalog it has. A failed load keeps the catalog and is retried later.
+        private void RefreshForReader()
+        {
+            if (!_loadSync.Wait(0))
+                return;
             try
             {
-                if (_loaded && !force) return;
-                var doc = await TryFetchOpenApiAsync("info/openapi").ConfigureAwait(false)
-                          ?? await TryFetchOpenApiAsync("info/openApi").ConfigureAwait(false);
-                if (doc == null)
-                    throw new InvalidOperationException("OpenAPI document could not be retrieved.");
-
-                var parsedConverters = ParseConverters(doc);
-                var parsedTags = ParseTags(doc);
-
-                // Apply
-                _converters = parsedConverters
-                    .OrderBy(c => c.SourceFormat, StringComparer.OrdinalIgnoreCase)
-                    .ThenBy(c => c.DestinationFormat, StringComparer.OrdinalIgnoreCase)
-                    .ToList();
-                _tags = parsedTags
-                    .OrderBy(t => t.FriendlyName ?? t.Name, StringComparer.OrdinalIgnoreCase)
-                    .ToList();
-                _loaded = true;
+                // Another read or Reload may have loaded it while this one was getting here.
+                if (!IsRefreshDue(_snapshot))
+                    return;
+                try
+                {
+                    // On the thread pool for the same reason as the first load in EnsureLoaded.
+                    Apply(Task.Run(FetchAsync).GetAwaiter().GetResult());
+                }
+                catch (Exception)
+                {
+                    var interval = Interlocked.Read(ref _refreshIntervalTicks);
+                    var delay = Math.Min(interval, RetryDelayAfterFailure.Ticks);
+                    Interlocked.Exchange(ref _retryAfterTicks, Clock().Ticks + delay);
+                }
             }
             finally
             {
                 _loadSync.Release();
             }
+        }
+
+        private async Task LoadInternal(bool force)
+        {
+            if (_snapshot != null && !force) return;
+            await _loadSync.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (_snapshot != null && !force) return;
+                Apply(await FetchAsync().ConfigureAwait(false));
+            }
+            finally
+            {
+                _loadSync.Release();
+            }
+        }
+
+        private async Task<Snapshot> FetchAsync()
+        {
+            var doc = await TryFetchOpenApiAsync("info/openapi").ConfigureAwait(false)
+                      ?? await TryFetchOpenApiAsync("info/openApi").ConfigureAwait(false);
+            if (doc == null)
+                throw new InvalidOperationException("OpenAPI document could not be retrieved.");
+
+            var converters = ParseConverters(doc)
+                .OrderBy(c => c.SourceFormat, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(c => c.DestinationFormat, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var tags = ParseTags(doc)
+                .OrderBy(t => t.FriendlyName ?? t.Name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            return new Snapshot(converters, tags, Clock().Ticks);
+        }
+
+        // Called with _loadSync held.
+        private void Apply(Snapshot snapshot)
+        {
+            Interlocked.Exchange(ref _retryAfterTicks, 0);
+            _snapshot = snapshot;
+        }
+
+        private sealed class Snapshot
+        {
+            public Snapshot(List<ConverterDto> converters, List<TagDto> tags, long loadedAtTicks)
+            {
+                Converters = converters;
+                Tags = tags;
+                LoadedAtTicks = loadedAtTicks;
+            }
+
+            public List<ConverterDto> Converters { get; }
+            public List<TagDto> Tags { get; }
+            // Clock time when the catalog was loaded.
+            public long LoadedAtTicks { get; }
         }
 
         private async Task<OpenApiDocument> TryFetchOpenApiAsync(string path, string searchQuery = null)
